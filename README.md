@@ -1,21 +1,23 @@
 # KaM — мессенджер на Cloudflare Workers
 
-Всё приложение в одном файле: сервер (Worker), страница и база D1.
+Всё приложение в одном репозитории: сервер (Worker), страница и база D1.
 
-- Открыть приложение: `/`
+- Приложение: `/`
 - API: `/api/*`
 
-## Настройка GitHub → Cloudflare
+## Настройка
 
-1. Замени этот README.md, закоммить в `main`.
-2. В Cloudflare: Workers & Pages → messenger → Settings → Builds:
+1. База D1 с именем `kam` уже создана, её ID вставлен в блок `toml` ниже.
+2. В Cloudflare: Workers & Pages → messenger → Settings → Builds → Build configuration:
    - **Build command:**
      ```
      awk '/^```javascript/{f=1;next} /^```$/{f=0} f' README.md > worker.js && awk '/^```toml/{f=1;next} /^```$/{f=0} f' README.md > wrangler.toml
      ```
    - **Deploy command:** `npx wrangler deploy`
-3. В блоке `toml` ниже вставь свой `database_id` (тот же, что был раньше).
-4. Retry deployment или новый коммит.
+   - **Root directory:** `/`
+3. Закоммить README в `main` и запусти Retry deployment.
+
+Таблицы и стартовые данные создаются автоматически при первом запросе.
 
 ## wrangler.toml
 
@@ -27,7 +29,7 @@ compatibility_date = "2024-09-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "kam"
-database_id = "2a0b:4141:1820:20a::2"
+database_id = "16c4367c-0013-4601-baa4-4dc584a2bf54"
 ```
 
 ## worker.js
