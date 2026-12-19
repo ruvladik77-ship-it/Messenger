@@ -684,5 +684,5 @@ compatibility_date = "2024-09-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "kam"
-database_id = "ВСТАВЬ_ID"
+database_id = "2a0b:4141:1820:20a::2"
 ```
