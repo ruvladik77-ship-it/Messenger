@@ -1,0 +1,8 @@
+name = "messenger"
+main = "worker.mjs"
+compatibility_date = "2024-09-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "kam"
+database_id = "ВСТАВЬ_ID"
