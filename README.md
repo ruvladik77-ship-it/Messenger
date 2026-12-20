@@ -1,23 +1,24 @@
 # KaM — мессенджер на Cloudflare Workers
 
-Всё приложение в одном репозитории: сервер (Worker), страница и база D1.
+Всё приложение в одном репозитории: сервер (Worker), страница, база D1 и хранилище файлов R2.
 
 - Приложение: `/`
 - API: `/api/*`
 
 ## Настройка
 
-1. База D1 с именем `kam` уже создана, её ID вставлен в блок `toml` ниже.
-2. В Cloudflare: Workers & Pages → messenger → Settings → Builds → Build configuration:
+1. База D1 `kam` уже создана, её ID вставлен в блок `toml` ниже.
+2. Создай R2-бакет с именем `kam-files` (Storage & databases → R2 object storage → Create bucket).
+3. В Cloudflare: Workers & Pages → messenger → Settings → Builds → Build configuration:
    - **Build command:**
      ```
      awk '/^```javascript/{f=1;next} /^```$/{f=0} f' README.md > worker.js && awk '/^```toml/{f=1;next} /^```$/{f=0} f' README.md > wrangler.toml
      ```
    - **Deploy command:** `npx wrangler deploy`
    - **Root directory:** `/`
-3. Закоммить README в `main` и запусти Retry deployment.
+4. Закоммить README в `main` и запусти Retry deployment.
 
-Таблицы и стартовые данные создаются автоматически при первом запросе.
+Таблицы создаются автоматически при первом запросе.
 
 ## wrangler.toml
 
@@ -30,14 +31,19 @@ compatibility_date = "2024-09-01"
 binding = "DB"
 database_name = "kam"
 database_id = "16c4367c-0013-4601-baa4-4dc584a2bf54"
+
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "kam-files"
 ```
 
 ## worker.js
 
 ```javascript
-// KaM v3 — Cloudflare Worker: web app at "/", API at "/api/*", storage in D1 (binding "DB").
+// KaM v4 — Cloudflare Worker: web app at "/", API at "/api/*".
+// Storage: D1 (binding "DB") for accounts and messages, R2 (binding "FILES") for files.
 // Each device creates a random token (kept in the browser) and registers a unique @nickname.
-// Messages are sent only between accounts that share a conversation.
+// Messages and files are visible only to members of a conversation.
 
 const HTML = `<!DOCTYPE html>
 <html lang="ru">
@@ -84,7 +90,7 @@ const HTML = `<!DOCTYPE html>
   .profile .avatar { margin:0 auto 12px; width:96px; height:96px; font-size:38px; }
   .profile h2 { font-size:20px; }
   .profile p { color:var(--muted); font-size:14px; margin:6px 0 14px; }
-  .btn { background:var(--blue); color:#fff; padding:10px 18px; border-radius:22px; font-size:15px; }
+  .btn { background:var(--blue); color:#fff; padding:10px 18px; border-radius:22px; font-size:15px; margin:4px; }
 
   .bottom-nav { position:absolute; left:12px; right:12px; bottom:12px; height:68px; background:#fff; border-radius:34px; box-shadow:0 4px 18px rgba(0,0,0,.12); display:flex; align-items:center; justify-content:space-around; z-index:5; }
   .nav-item { display:flex; flex-direction:column; align-items:center; gap:3px; font-size:13px; color:#222; padding:6px 10px; border-radius:24px; min-width:110px; }
@@ -100,9 +106,13 @@ const HTML = `<!DOCTYPE html>
   .msg { max-width:78%; padding:8px 12px; border-radius:14px; background:#fff; font-size:15px; line-height:1.35; word-wrap:break-word; box-shadow:0 1px 1px rgba(0,0,0,.06); }
   .msg.out { align-self:flex-end; background:var(--bubble-out); }
   .msg.in { align-self:flex-start; }
+  .msg img { display:block; width:100%; max-width:240px; min-width:160px; min-height:120px; border-radius:10px; background:#eee; cursor:pointer; }
+  .msg a.file { color:var(--blue); text-decoration:none; word-break:break-all; }
   .msg .time { display:block; text-align:right; font-size:11px; color:var(--muted); margin-top:3px; }
   .composer { display:flex; align-items:center; gap:6px; padding:8px 10px; background:#fff; border-top:1px solid var(--border); }
-  .composer input { flex:1; border:none; outline:none; padding:10px 14px; border-radius:22px; background:var(--bg-alt); font-size:15px; }
+  .composer input[type=text] { flex:1; border:none; outline:none; padding:10px 14px; border-radius:22px; background:var(--bg-alt); font-size:15px; min-width:0; }
+  .attach-btn { width:40px; height:40px; border-radius:50%; display:flex; align-items:center; justify-content:center; color:#555; flex-shrink:0; }
+  .attach-btn svg { width:22px; height:22px; stroke:currentColor; fill:none; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
   .send-btn { width:44px; height:44px; border-radius:50%; background:var(--blue); color:#fff; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
   .send-btn svg { width:20px; height:20px; stroke:#fff; fill:none; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
 
@@ -150,6 +160,7 @@ const HTML = `<!DOCTYPE html>
       <h2 id="myNick">@...</h2>
       <p>Так тебя найдут другие люди</p>
       <button class="btn" id="copyNick">Скопировать ник</button>
+      <button class="btn" id="notifBtn">Включить уведомления</button>
     </div>
   </section>
 
@@ -174,6 +185,10 @@ const HTML = `<!DOCTYPE html>
     </div>
     <div class="messages" id="messages"></div>
     <form class="composer" id="composer" autocomplete="off">
+      <button type="button" class="attach-btn" id="attachBtn" aria-label="Прикрепить файл">
+        <svg viewBox="0 0 24 24"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+      </button>
+      <input type="file" id="fileInput" hidden>
       <input type="text" id="msgInput" placeholder="Сообщение" aria-label="Сообщение">
       <button type="submit" class="send-btn" aria-label="Отправить">
         <svg viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
@@ -189,6 +204,8 @@ const HTML = `<!DOCTYPE html>
 
   const API = "/api";
   const TOKEN_KEY = "kam_token";
+  const FILE_PREFIX = "[[file]]";
+  const MAX_FILE = 10 * 1024 * 1024;
   let token = localStorage.getItem(TOKEN_KEY);
   if (!token) {
     token = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : (Date.now().toString(36) + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2));
@@ -204,6 +221,10 @@ const HTML = `<!DOCTYPE html>
   let msgTimer = null;
   let searchTimer = null;
   let loopsStarted = false;
+  let lastSeen = {};
+  let baselineDone = false;
+  let audioCtx = null;
+  const blobCache = {};
 
   const $ = (s) => document.querySelector(s);
   const el = (tag, cls, text) => {
@@ -245,6 +266,128 @@ const HTML = `<!DOCTYPE html>
     return data;
   }
 
+  // ---------- Attachments ----------
+  function parseAttachment(text) {
+    if (!text || text.indexOf(FILE_PREFIX) !== 0) return null;
+    try { return JSON.parse(text.slice(FILE_PREFIX.length)); } catch (e) { return null; }
+  }
+
+  function previewOf(text) {
+    const a = parseAttachment(text);
+    if (!a) return text || "";
+    return a.mime && a.mime.indexOf("image/") === 0 ? "Фото" : "Файл: " + a.name;
+  }
+
+  function filePath(key) {
+    return key.split("/").map(encodeURIComponent).join("/");
+  }
+
+  async function fileBlobUrl(key) {
+    if (blobCache[key]) return blobCache[key];
+    const res = await fetch(API + "/files/" + filePath(key), { headers: { "X-Token": token } });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const url = URL.createObjectURL(await res.blob());
+    blobCache[key] = url;
+    return url;
+  }
+
+  async function downloadFile(att) {
+    try {
+      const url = await fileBlobUrl(att.key);
+      const a = el("a");
+      a.href = url;
+      a.download = att.name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } catch (e) {
+      setStatus("Не удалось скачать файл");
+    }
+  }
+
+  function attachmentNode(att) {
+    if (att.mime && att.mime.indexOf("image/") === 0) {
+      const img = el("img");
+      img.alt = att.name;
+      fileBlobUrl(att.key).then((u) => { img.src = u; }).catch(() => {
+        if (img.parentNode) img.replaceWith(el("div", "last", "Не удалось загрузить фото"));
+      });
+      img.addEventListener("click", () => { if (img.src) window.open(img.src, "_blank"); });
+      return img;
+    }
+    const link = el("a", "file", "📎 " + att.name + " (" + Math.max(1, Math.round(att.size / 1024)) + " КБ)");
+    link.href = "#";
+    link.addEventListener("click", (e) => { e.preventDefault(); downloadFile(att); });
+    return link;
+  }
+
+  async function uploadFile(file) {
+    if (!currentConv) return;
+    if (file.size > MAX_FILE) { setStatus("Файл больше 10 МБ"); return; }
+    setStatus("Отправка файла…");
+    try {
+      const res = await fetch(API + "/conversations/" + encodeURIComponent(currentConv.id) + "/files", {
+        method: "POST",
+        headers: {
+          "X-Token": token,
+          "Content-Type": file.type || "application/octet-stream",
+          "X-Filename": encodeURIComponent(file.name),
+        },
+        body: file,
+      });
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      setStatus("");
+      knownCount = -1;
+      await loadMessages();
+    } catch (e) {
+      setStatus("Не удалось отправить файл");
+    }
+  }
+
+  // ---------- Notifications ----------
+  function beep() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!audioCtx) audioCtx = new Ctx();
+      const o = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o.frequency.value = 880;
+      g.gain.value = 0.12;
+      o.connect(g);
+      g.connect(audioCtx.destination);
+      o.start();
+      o.stop(audioCtx.currentTime + 0.18);
+    } catch (e) {}
+  }
+
+  function notify(title, body) {
+    beep();
+    if (document.hidden) {
+      document.title = "● KaM";
+      if (window.Notification && Notification.permission === "granted") {
+        try { new Notification(title, { body: body }); } catch (e) {}
+      }
+    }
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) document.title = "KaM";
+  });
+
+  function checkNewMessages() {
+    convs.forEach((c) => {
+      const prev = lastSeen[c.id];
+      const cur = c.last_at || 0;
+      const isOpen = currentConv && currentConv.id === c.id;
+      if (baselineDone && prev !== undefined && cur > prev && c.last_author !== (me && me.nickname) && !isOpen) {
+        notify("@" + c.name, previewOf(c.last));
+      }
+      lastSeen[c.id] = cur;
+    });
+    baselineDone = true;
+  }
+
   // ---------- Account ----------
   function showAuth() { $("#auth").classList.add("open"); }
 
@@ -252,7 +395,7 @@ const HTML = `<!DOCTYPE html>
     if (loopsStarted) return;
     loopsStarted = true;
     loadConversations();
-    setInterval(() => { if (!currentConv) loadConversations(); }, 5000);
+    setInterval(() => { if (!currentConv) loadConversations(); }, 3000);
   }
 
   async function init() {
@@ -288,11 +431,18 @@ const HTML = `<!DOCTYPE html>
     else setStatus(text);
   });
 
+  $("#notifBtn").addEventListener("click", async () => {
+    if (!("Notification" in window)) { setStatus("Браузер не поддерживает уведомления"); return; }
+    const p = await Notification.requestPermission();
+    setStatus(p === "granted" ? "Уведомления включены" : "Уведомления запрещены");
+  });
+
   // ---------- Conversations ----------
   async function loadConversations() {
     try {
       convs = await api("/conversations");
       setStatus("");
+      checkNewMessages();
       renderList();
     } catch (e) {
       setStatus("Нет связи с сервером");
@@ -324,7 +474,7 @@ const HTML = `<!DOCTYPE html>
       line.appendChild(el("div", "name", "@" + c.name));
       line.appendChild(el("span", "meta", fmt(c.last_at)));
       body.appendChild(line);
-      body.appendChild(el("div", "last", c.last || "Нет сообщений"));
+      body.appendChild(el("div", "last", c.last ? previewOf(c.last) : "Нет сообщений"));
       row.appendChild(body);
       row.addEventListener("click", () => openConv(c.id, c.name));
       list.appendChild(row);
@@ -397,7 +547,10 @@ const HTML = `<!DOCTYPE html>
       const msgs = await api("/conversations/" + encodeURIComponent(convId) + "/messages");
       if (!currentConv || currentConv.id !== convId) return;
       if (msgs.length === knownCount) return;
+      const prev = knownCount;
       knownCount = msgs.length;
+      const last = msgs[msgs.length - 1];
+      if (prev >= 0 && last && me && last.author !== me.nickname) beep();
       renderMessages(msgs);
     } catch (e) {
       setStatus("Нет связи с сервером");
@@ -415,7 +568,9 @@ const HTML = `<!DOCTYPE html>
     msgs.forEach((m) => {
       const out = me && m.author === me.nickname;
       const bubble = el("div", "msg " + (out ? "out" : "in"));
-      bubble.appendChild(document.createTextNode(m.text));
+      const att = parseAttachment(m.text);
+      if (att) bubble.appendChild(attachmentNode(att));
+      else bubble.appendChild(document.createTextNode(m.text));
       bubble.appendChild(el("span", "time", fmt(m.created_at)));
       box.appendChild(bubble);
     });
@@ -423,6 +578,17 @@ const HTML = `<!DOCTYPE html>
   }
 
   $("#backBtn").addEventListener("click", closeConv);
+
+  $("#attachBtn").addEventListener("click", () => {
+    if (!currentConv) return;
+    $("#fileInput").click();
+  });
+
+  $("#fileInput").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (file) uploadFile(file);
+  });
 
   $("#composer").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -456,6 +622,12 @@ const HTML = `<!DOCTYPE html>
 </script>
 </body>
 </html>`;
+
+// ---------- Constants ----------
+
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const FILE_PREFIX = "[[file]]";
+const INLINE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 // ---------- Database setup (runs once per Worker instance) ----------
 
@@ -502,7 +674,7 @@ function ensureDatabase(env) {
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, X-Token",
+  "Access-Control-Allow-Headers": "Content-Type, X-Token, X-Filename",
 };
 
 function json(data, status = 200) {
@@ -526,9 +698,34 @@ function normalizeNick(value) {
   return /^[a-z0-9_]{3,20}$/.test(n) ? n : null;
 }
 
+function safeMime(value) {
+  const m = String(value || "").split(";")[0].trim().toLowerCase();
+  return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(m) ? m : "application/octet-stream";
+}
+
+function safeName(value) {
+  let s = String(value || "file");
+  try { s = decodeURIComponent(s); } catch (e) {}
+  s = s.replace(/[\\\/\r\n\t\0]/g, "_").trim().slice(0, 120);
+  return s || "file";
+}
+
 async function getAccount(env, token) {
   if (!token) return null;
   return env.DB.prepare("SELECT token, nickname FROM accounts WHERE token = ?").bind(token).first();
+}
+
+async function isMember(env, convId, nick) {
+  const row = await env.DB.prepare(
+    "SELECT 1 AS ok FROM conversation_members WHERE conversation_id = ? AND nickname = ?"
+  ).bind(convId, nick).first();
+  return !!row;
+}
+
+async function insertMessage(env, convId, msg) {
+  await env.DB.prepare(
+    "INSERT INTO conversation_messages (id, conversation_id, author, text, created_at) VALUES (?, ?, ?, ?, ?)"
+  ).bind(msg.id, convId, msg.author, msg.text, msg.created_at).run();
 }
 
 // ---------- API ----------
@@ -585,6 +782,8 @@ async function handleApi(request, env, url) {
                   WHERE m2.conversation_id = c.id AND m2.nickname <> ?1) AS name,
                 (SELECT text FROM conversation_messages m
                   WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last,
+                (SELECT author FROM conversation_messages m
+                  WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_author,
                 (SELECT created_at FROM conversation_messages m
                   WHERE m.conversation_id = c.id ORDER BY m.created_at DESC LIMIT 1) AS last_at
            FROM conversations c
@@ -619,10 +818,7 @@ async function handleApi(request, env, url) {
   // GET/POST /api/conversations/:id/messages — only members can read or write
   if (p[0] === "conversations" && p.length === 3 && p[2] === "messages") {
     const convId = p[1];
-    const member = await env.DB.prepare(
-      "SELECT 1 AS ok FROM conversation_members WHERE conversation_id = ? AND nickname = ?"
-    ).bind(convId, me.nickname).first();
-    if (!member) return json({ error: "not found" }, 404);
+    if (!(await isMember(env, convId, me.nickname))) return json({ error: "not found" }, 404);
 
     if (method === "GET") {
       const { results } = await env.DB.prepare(
@@ -638,14 +834,63 @@ async function handleApi(request, env, url) {
       const body = await readJson(request);
       const text = String(body?.text ?? "").trim().slice(0, 4000);
       if (!text) return json({ error: "text is required" }, 400);
+      if (text.indexOf(FILE_PREFIX) === 0) return json({ error: "reserved text" }, 400);
 
       const msg = { id: crypto.randomUUID(), author: me.nickname, text, created_at: Date.now() };
-      await env.DB.prepare(
-        "INSERT INTO conversation_messages (id, conversation_id, author, text, created_at) VALUES (?, ?, ?, ?, ?)"
-      ).bind(msg.id, convId, msg.author, msg.text, msg.created_at).run();
+      await insertMessage(env, convId, msg);
       return json(msg, 201);
     }
     return json({ error: "method not allowed" }, 405);
+  }
+
+  // POST /api/conversations/:id/files — raw file body; headers: Content-Type, X-Filename (URL-encoded)
+  if (p[0] === "conversations" && p.length === 3 && p[2] === "files") {
+    if (method !== "POST") return json({ error: "method not allowed" }, 405);
+    const convId = p[1];
+    if (!(await isMember(env, convId, me.nickname))) return json({ error: "not found" }, 404);
+
+    if (Number(request.headers.get("Content-Length") || 0) > MAX_FILE_BYTES) {
+      return json({ error: "file too large (max 10 MB)" }, 413);
+    }
+    const buf = await request.arrayBuffer();
+    if (buf.byteLength === 0) return json({ error: "empty file" }, 400);
+    if (buf.byteLength > MAX_FILE_BYTES) return json({ error: "file too large (max 10 MB)" }, 413);
+
+    const mime = safeMime(request.headers.get("Content-Type"));
+    const name = safeName(request.headers.get("X-Filename"));
+    const key = convId + "/" + crypto.randomUUID();
+    await env.FILES.put(key, buf, { httpMetadata: { contentType: mime } });
+
+    const att = { key, name, mime, size: buf.byteLength };
+    const msg = {
+      id: crypto.randomUUID(),
+      author: me.nickname,
+      text: FILE_PREFIX + JSON.stringify(att),
+      created_at: Date.now(),
+    };
+    await insertMessage(env, convId, msg);
+    return json(msg, 201);
+  }
+
+  // GET /api/files/:convId/:fileId — members only
+  if (p[0] === "files" && p.length === 3 && method === "GET") {
+    const convId = p[1];
+    if (!(await isMember(env, convId, me.nickname))) return json({ error: "not found" }, 404);
+
+    const obj = await env.FILES.get(convId + "/" + p[2]);
+    if (!obj) return json({ error: "not found" }, 404);
+
+    const ct = (obj.httpMetadata && obj.httpMetadata.contentType) || "application/octet-stream";
+    const inline = INLINE_TYPES.includes(ct);
+    return new Response(obj.body, {
+      headers: {
+        "Content-Type": inline ? ct : "application/octet-stream",
+        "Content-Disposition": inline ? "inline" : "attachment",
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, max-age=3600",
+        ...CORS,
+      },
+    });
   }
 
   return json({ error: "not found" }, 404);
