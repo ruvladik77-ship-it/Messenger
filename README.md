@@ -7,8 +7,8 @@
 
 ## Настройка
 
-1. База D1 `kam` уже создана, её ID вставлен в блок `toml` ниже.
-2. Создай KV-хранилище: Storage & databases → Workers KV → Create instance, имя `FILES`. Скопируй его Namespace ID и вставь в блок `toml` вместо `ВСТАВЬ_ID_KV`.
+1. База D1 `kam` уже создана, её ID вписан в блок `toml` ниже.
+2. KV-хранилище `FILES` уже создано, его ID вписан в блок `toml` ниже.
 3. В Cloudflare: Workers & Pages → messenger → Settings → Builds → Build configuration:
    - **Build command:**
      ```
@@ -34,7 +34,7 @@ database_id = "16c4367c-0013-4601-baa4-4dc584a2bf54"
 
 [[kv_namespaces]]
 binding = "FILES"
-id = "ВСТАВЬ_ID_KV"
+id = "046bc04b2c8240d5ac906833c80c8719"
 ```
 
 ## worker.js
