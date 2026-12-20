@@ -1,6 +1,6 @@
 # KaM — мессенджер на Cloudflare Workers
 
-Всё приложение в одном репозитории: сервер (Worker), страница, база D1 и хранилище файлов R2.
+Всё приложение в одном репозитории: сервер (Worker), страница, база D1 и хранилище файлов Workers KV.
 
 - Приложение: `/`
 - API: `/api/*`
@@ -8,7 +8,7 @@
 ## Настройка
 
 1. База D1 `kam` уже создана, её ID вставлен в блок `toml` ниже.
-2. Создай R2-бакет с именем `kam-files` (Storage & databases → R2 object storage → Create bucket).
+2. Создай KV-хранилище: Storage & databases → Workers KV → Create instance, имя `FILES`. Скопируй его Namespace ID и вставь в блок `toml` вместо `ВСТАВЬ_ID_KV`.
 3. В Cloudflare: Workers & Pages → messenger → Settings → Builds → Build configuration:
    - **Build command:**
      ```
@@ -32,16 +32,16 @@ binding = "DB"
 database_name = "kam"
 database_id = "16c4367c-0013-4601-baa4-4dc584a2bf54"
 
-[[r2_buckets]]
+[[kv_namespaces]]
 binding = "FILES"
-bucket_name = "kam-files"
+id = "ВСТАВЬ_ID_KV"
 ```
 
 ## worker.js
 
 ```javascript
 // KaM v4 — Cloudflare Worker: web app at "/", API at "/api/*".
-// Storage: D1 (binding "DB") for accounts and messages, R2 (binding "FILES") for files.
+// Storage: D1 (binding "DB") for accounts and messages, Workers KV (binding "FILES") for files.
 // Each device creates a random token (kept in the browser) and registers a unique @nickname.
 // Messages and files are visible only to members of a conversation.
 
@@ -625,7 +625,7 @@ const HTML = `<!DOCTYPE html>
 
 // ---------- Constants ----------
 
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_FILE_BYTES = 10 * 1024 * 1024; // KV allows up to 25 MB per value
 const FILE_PREFIX = "[[file]]";
 const INLINE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
@@ -859,7 +859,7 @@ async function handleApi(request, env, url) {
     const mime = safeMime(request.headers.get("Content-Type"));
     const name = safeName(request.headers.get("X-Filename"));
     const key = convId + "/" + crypto.randomUUID();
-    await env.FILES.put(key, buf, { httpMetadata: { contentType: mime } });
+    await env.FILES.put(key, buf, { metadata: { contentType: mime } });
 
     const att = { key, name, mime, size: buf.byteLength };
     const msg = {
@@ -877,12 +877,12 @@ async function handleApi(request, env, url) {
     const convId = p[1];
     if (!(await isMember(env, convId, me.nickname))) return json({ error: "not found" }, 404);
 
-    const obj = await env.FILES.get(convId + "/" + p[2]);
-    if (!obj) return json({ error: "not found" }, 404);
+    const { value, metadata } = await env.FILES.getWithMetadata(convId + "/" + p[2], { type: "arrayBuffer" });
+    if (!value) return json({ error: "not found" }, 404);
 
-    const ct = (obj.httpMetadata && obj.httpMetadata.contentType) || "application/octet-stream";
+    const ct = (metadata && metadata.contentType) || "application/octet-stream";
     const inline = INLINE_TYPES.includes(ct);
-    return new Response(obj.body, {
+    return new Response(value, {
       headers: {
         "Content-Type": inline ? ct : "application/octet-stream",
         "Content-Disposition": inline ? "inline" : "attachment",
